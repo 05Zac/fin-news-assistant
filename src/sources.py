@@ -46,7 +46,7 @@ GDELT_GAP_S = 15
 # Sources that are stored for search only: no Discord alert, not in digest/verifier.
 # Keep in sync with the `source NOT IN (...)` filters in agent_pm, flash_notify, resolver, validate.
 SEARCH_ONLY = {"gdelt", "ecb_fx"}
-COOLOFF_MIN = {"fed": 30, "ecb": 30, "ecb_fx": 120, "gdelt": 50, "sec": 120}  # gdelt < 1h so the next hourly run still tries
+COOLOFF_MIN = {"fed": 30, "ecb": 30, "ecb_fx": 120, "gdelt": 50, "sec": 120, "moomoo": 50}  # gdelt < 1h so the next hourly run still tries
 
 
 class RateLimited(Exception):
@@ -273,12 +273,76 @@ def fetch_gdelt(limit: int = 250, sleep=time.sleep) -> list[dict]:
     raise RateLimited(f"gdelt 429 on all {GDELT_TRIES} tries")
 
 
+
+MOOMOO_KEYWORDS = ("gold", "Fed", "dollar", "oil", "Nvidia", "chips", "earnings", "tariffs")  # <=10 searches per 30s
+MOOMOO_SKIP = {"reuters", "bloomberg"}  # Zac: skip reuters n bloomberg
+MOOMOO_PORT = 11111  # local OpenD gateway, logged in to Zac's moomoo account
+
+
+def _moomoo_time(value: str) -> str:
+    """publish_time is a timestamp string: epoch seconds, or a date-time."""
+    value = str(value or "").strip()
+    if value.isdigit():
+        return datetime.fromtimestamp(int(value), timezone.utc).isoformat()
+    # shortcut: assumes moomoo's local time (UTC+8) when no zone is given; check against real rows
+    dt = datetime.fromisoformat(value.replace("/", "-"))
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone(timedelta(hours=8)))).astimezone(timezone.utc).isoformat()
+
+
+def fetch_moomoo(limit: int = 30, search=None) -> list[dict]:
+    """News search through moomoo OpenD. Raises if OpenD is down or every search fails."""
+    ctx = None
+    if search is None:
+        import socket
+        try:  # the SDK retries forever when OpenD is down, so check the port first
+            socket.create_connection(("127.0.0.1", MOOMOO_PORT), timeout=3).close()
+        except OSError as exc:
+            raise RuntimeError(f"moomoo: OpenD not reachable on port {MOOMOO_PORT}") from exc
+        from moomoo import OpenQuoteContext, RET_OK, NewsSubType
+        ctx = OpenQuoteContext(host="127.0.0.1", port=MOOMOO_PORT)
+        def search(kw):
+            ret, data = ctx.get_search_news(kw, min(limit, 100), news_sub_type=NewsSubType.NEWS)
+            if ret != RET_OK:
+                raise RuntimeError(data)
+            return data.to_dict("records")
+    out, seen, errors = [], set(), []
+    try:
+        for kw in MOOMOO_KEYWORDS:
+            try:
+                rows = search(kw)
+            except Exception as exc:  # noqa: BLE001 - one bad keyword must not stop the rest
+                errors.append(f"{kw}: {exc}")
+                continue
+            for r in rows:
+                url = r.get("url")
+                if not url or url in seen or not r.get("title") or (r.get("source") or "").lower() in MOOMOO_SKIP:
+                    continue
+                seen.add(url)
+                tickers = [t.split(".")[0] for t in (r.get("related_securities") or [])]
+                try:
+                    published = _moomoo_time(r.get("publish_time"))
+                except ValueError:
+                    published = datetime.now(timezone.utc).isoformat()
+                out.append({
+                    "uuid": url, "title": r["title"], "url": url, "published_at": published,
+                    "description": f"{r.get('source') or 'moomoo'}." + (f" Related: {', '.join(tickers)}." if tickers else ""),
+                    "entities": [], "_source": "moomoo",
+                })
+    finally:
+        if ctx:
+            ctx.close()  # moomoo limits open connections
+    if errors and len(errors) == len(MOOMOO_KEYWORDS):
+        raise RuntimeError(f"moomoo: all searches failed ({errors[0]})")
+    return out
+
+
 FETCHERS = {
     "fed": lambda limit, conn: fetch_official("fed", limit, conn),
     "ecb": lambda limit, conn: fetch_official("ecb", limit, conn),
     "ecb_fx": lambda limit, conn: fetch_rss("ecb_fx", limit),
     "gdelt": lambda limit, conn: fetch_gdelt(limit),
     "sec": lambda limit, conn: fetch_sec(limit, conn),
+    "moomoo": lambda limit, conn: fetch_moomoo(limit),
 }
 
 

@@ -84,3 +84,19 @@ class SourcesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MoomooTest(unittest.TestCase):
+    def test_dedupes_and_maps_rows(self):
+        row = {"title": "Nvidia beats", "url": "https://m.example/1", "publish_time": "1764547200",
+               "source": "Benzinga", "related_securities": ["NVDA.US"]}
+        items = sources.fetch_moomoo(search=lambda kw: [row])
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["published_at"], "2025-12-01T00:00:00+00:00")
+        self.assertIn("Related: NVDA", items[0]["description"])
+
+    def test_raises_when_every_search_fails(self):
+        def boom(kw):
+            raise RuntimeError("OpenD down")
+        with self.assertRaises(RuntimeError):
+            sources.fetch_moomoo(search=boom)
