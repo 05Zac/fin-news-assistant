@@ -53,7 +53,7 @@ A bot for your server, on top of the same database:
 - `/news <ticker or topic>`: the latest tagged articles from the whole database, newest first (`NVDA`, `gold`, `semiconductors`), no AI.
 - `/ask <question>`: finds matching articles first, then the free AI answers using only those and
   cites them as `[n]` with links. If the AI fails, it lists the articles instead. One question per
-  user every 30s.
+  user every 5s.
 - `/brief`: the latest daily briefing.
 
 Finnhub company news (hourly, headlines naming a tracked stock) is stored for the bot to search but

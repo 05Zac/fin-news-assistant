@@ -25,7 +25,7 @@ from config import db_path  # noqa: E402
 SEARCH_ONLY_SQL = "('gdelt', 'ecb_fx')"  # see sources.SEARCH_ONLY
 NEWS_LIMIT = 8
 ASK_ARTICLES = 40
-ASK_COOLDOWN_S = 30
+ASK_COOLDOWN_S = 5
 ASK_BUDGET_S = 120  # Discord lets a deferred reply wait 15 min; users won't
 
 _ASK_SYSTEM = (
