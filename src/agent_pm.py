@@ -17,6 +17,7 @@ import json
 import re
 import sqlite3
 import sys
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -152,18 +153,14 @@ def _pm_price_snapshot(rows: list[sqlite3.Row]) -> str | None:
                     if alt and alt.get("c") and alt.get("c") != 0:
                         quotes["OANDA:XAU_USD"] = alt
                     else:
-                        hist = get_history("GC=F", days=2)  # type: ignore
-                        if hist and isinstance(hist, list) and hist and hist[-1].get("close"):
-                            last = hist[-1]
-                            prev = hist[-2] if len(hist) >= 2 and hist[-2].get("close") else None
-                            c = last["close"]
-                            dp = 0.0
-                            if prev and prev.get("close"):
-                                try:
-                                    dp = (c - prev["close"]) / prev["close"] * 100
-                                except Exception:
-                                    dp = 0.0
-                            quotes["OANDA:XAU_USD"] = {"c": c, "d": c - (prev["close"] if prev else c), "dp": dp, "_fallback": "yahoo"}
+                        # 7 days so a Monday still has Friday's close to compare with
+                        hist = [h for h in (get_history("GC=F", days=7) or []) if h.get("close")]  # type: ignore
+                        if hist:
+                            c = hist[-1]["close"]
+                            prev = hist[-2]["close"] if len(hist) >= 2 else None
+                            dp = (c - prev) / prev * 100 if prev else None
+                            quotes["OANDA:XAU_USD"] = {"c": c, "dp": dp, "t": hist[-1].get("timestamp"),
+                                                       "_fallback": "yahoo"}
                 except Exception:
                     pass
         parts: list[str] = []
@@ -176,6 +173,8 @@ def _pm_price_snapshot(rows: list[sqlite3.Row]) -> str | None:
                 continue
             dp = q.get("dp")
             disp = _display_for_finnhub(sym)
+            if q.get("t") and time.time() - q["t"] > 18 * 3600:
+                disp += " (last close)"  # market shut (weekend/holiday): say so instead of looking stale
             try:
                 if dp is not None:
                     parts.append(f"{disp} ${c:,.2f} ({dp:+.2f}%)")
@@ -215,9 +214,12 @@ def clean_points(text: str | None) -> list[str]:
     points = []
     for line in (text or "").splitlines():
         m = _BULLET_RE.match(line)
-        if not m:
-            continue
-        point = _MD_RE.sub("", m.group(1)).strip()
+        if m:
+            point = _MD_RE.sub("", m.group(1)).strip()
+        else:  # "USD: ..." or "**USD:** ..." with no bullet mark
+            point = _MD_RE.sub("", line).strip()
+            if point.partition(":")[0].strip() not in SUMMARY_SLOTS:
+                continue
         if point and not point.lower().startswith("live:"):
             points.append(point)
     # same slots in the same order every day; a slot the model skipped shows as no news
@@ -229,6 +231,33 @@ def clean_points(text: str | None) -> list[str]:
     if len(by_slot) < 3:  # model ignored the slots: keep what it wrote rather than lose it
         return points[:MAX_POINTS]
     return [f"**{slot}:** {by_slot.get(slot, 'No major news.')}" for slot in SUMMARY_SLOTS]
+
+
+CITED_ROWS = 30
+MAX_CITES = 3  # links per key point; more is noise in Discord
+_CITE_RE = re.compile(r"\[(\d+)\]")
+
+
+def ground_points(points: list[str], rows: list) -> list[str]:
+    """Each key point links the headlines it cites; a point citing nothing real is dropped
+    (shown as 'No sourced news.') so the briefing only states what the headlines support."""
+    from bot import fix_citations  # same number check the /ask answers use
+    out = []
+    for point in points:
+        label, sep, rest = point.partition(":** ")
+        body = rest if sep else point
+        if "no major news" in body.lower():
+            out.append(point)
+            continue
+        body = fix_citations(body, rows[:CITED_ROWS])
+        cites = [int(n) for n in dict.fromkeys(_CITE_RE.findall(body)) if 0 < int(n) <= min(len(rows), CITED_ROWS)]
+        if not cites:
+            out.append(f"{label}:** No sourced news." if sep else None)
+            continue
+        links = " ".join(f"[#{n}](<{rows[n - 1]['url']}>)" if rows[n - 1]["url"] else f"#{n}"
+                         for n in cites[:MAX_CITES])
+        out.append(f"{label}{sep}{_CITE_RE.sub('', body).rstrip(' .')}. {links}")
+    return [p for p in out if p]
 
 
 def build_summary(rows: list[sqlite3.Row], points: list[str], live_line: str | None,
@@ -341,11 +370,13 @@ def main():
         except Exception as e:
             print(f"[agent_pm] price snapshot skipped (non-blocking): {e}", file=sys.stderr)
         if _llm is not None and _llm.available():
-            headlines_block = "\n".join(
-                f"- {(r['title'] or '').strip()}" + (f" [affects: {r['symbols']}]" if r["symbols"] else "") + (f" [topics: {r['topics']}]" if r["topics"] else "") + _meta_tag(r)
-                for r in rows[:20]
+            headlines_block = "\n".join(  # numbered so key points can cite them, see ground_points
+                f"[{i}] {(r['title'] or '').strip()}" + (f" [affects: {r['symbols']}]" if r["symbols"] else "") + (f" [topics: {r['topics']}]" if r["topics"] else "") + _meta_tag(r)
+                for i, r in enumerate(rows[:CITED_ROWS], 1)
             )
             text, meta = _llm.summarize(headlines_block, live_line=live_line)
+            if text and not clean_points(text):  # free models sometimes ignore the layout: one more try
+                text, meta = _llm.summarize(headlines_block, live_line=live_line)
             if text:
                 llm_text = text
                 model_name = meta.get("model") or "free"
@@ -358,7 +389,7 @@ def main():
                 print(f"[agent_pm] free-ai summary unavailable ({meta.get('error')}) — using deterministic stub")
         else:
             print("[agent_pm] FREE_API_KEY not set — using deterministic stub")
-        points = clean_points(llm_text)
+        points = ground_points(clean_points(llm_text), rows)
         if llm_text and not points:
             print("[agent_pm] free-ai summary had no bullet points — posting headlines only")
             model_name = f"stub-{tier}"

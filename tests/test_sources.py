@@ -63,6 +63,17 @@ class SourcesTest(unittest.TestCase):
         out = sources.fetch_sec(conn=self.conn, run=lambda args: reply)
         self.assertEqual([a["title"] for a in out], ["Apple (AAPL) 8-K: results (earnings)"])
 
+    def test_sec_foreign_issuer_falls_back_to_6k(self):
+        self.conn.execute("CREATE TABLE entities (code TEXT, kind TEXT, name TEXT, active INTEGER)")
+        self.conn.execute("INSERT INTO entities VALUES ('TSM','stock','TSMC',1)")
+        today = datetime.now(timezone.utc).date().isoformat()
+        def run(args):
+            if "formType=8-K" in args:
+                return '{"ok":false,"class":"input","reason":"no results for these args"}'
+            return '{"ok":true,"data":[{"type":"6-K","filing":"https://sec.example/6k","description":"x","filed":"%s"}]}' % today
+        out = sources.fetch_sec(conn=self.conn, run=run)
+        self.assertEqual([a["title"] for a in out], ["TSMC (TSM) 6-K: foreign issuer report"])
+
     def test_title_only_releases_get_a_description(self):
         self.assertEqual(sources.describe("ecb", "https://www.ecb.europa.eu/press/accounts/2026/html/x.html",
                                           title="Meeting of 28-29 October 2026"),

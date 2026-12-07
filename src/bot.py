@@ -218,7 +218,8 @@ _CITE_RE = re.compile(r"\[(\d+)\]")
 def fix_citations(text: str, rows: list) -> str:
     """When a bullet quotes numbers none of its cited articles contain, point it at the
     article that does. Lines without numbers, or whose numbers appear nowhere, are left as is."""
-    docs = [f"{r['title']} {r['description'] or ''}" for r in rows]
+    docs = [f"{r['title']} {(r['description'] if 'description' in r.keys() else '') or ''} "
+            f"{(r['symbols'] if 'symbols' in r.keys() else '') or ''}".replace(",", " ") for r in rows]
     out = []
     for line in text.splitlines():
         cited = [int(n) for n in _CITE_RE.findall(line) if 0 < int(n) <= len(docs)]

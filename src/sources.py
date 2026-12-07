@@ -191,11 +191,12 @@ SEC_DAYS = 3
 
 def _sec_title(name: str, ticker: str, form: str, desc: str) -> str:
     items = [SEC_ITEMS[i] for i in re.findall(r"\b(\d\.\d\d)\b", desc or "") if i in SEC_ITEMS]
-    return f"{name} ({ticker}) {form}: {', '.join(items) or 'current report'}"
+    default = "foreign issuer report" if form == "6-K" else "current report"
+    return f"{name} ({ticker}) {form}: {', '.join(items) or default}"
 
 
 def fetch_sec(limit: int = 0, conn: sqlite3.Connection | None = None, run=None) -> list[dict]:
-    """Recent 8-Ks for every active stock in the entities table (one api-anything call each)."""
+    """Recent 8-Ks (6-Ks for foreign issuers) for every active stock in the entities table (one api-anything call each)."""
     import json
     import subprocess
     run = run or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=90).stdout)
@@ -203,13 +204,18 @@ def fetch_sec(limit: int = 0, conn: sqlite3.Connection | None = None, run=None) 
     since = (datetime.now(timezone.utc) - timedelta(days=SEC_DAYS)).date().isoformat()
     out, failed = [], 0
     for ticker, name in stocks:
-        try:
-            line = next((l for l in run(["npx", "-y", "api-anything", "call", "sec-gov", "listFilings",
-                                         f"ticker={ticker}", "formType=8-K"]).splitlines() if l.startswith("{")), "")
-            res = json.loads(line)
-        except (ValueError, StopIteration, OSError, subprocess.TimeoutExpired):
-            failed += 1
-            continue
+        res = {}
+        for form in ("8-K", "6-K"):  # foreign issuers (TSM, ASML, ARM, BABA, TM) file 6-K, not 8-K
+            try:
+                line = next((l for l in run(["npx", "-y", "api-anything", "call", "sec-gov", "listFilings",
+                                             f"ticker={ticker}", f"formType={form}"]).splitlines()
+                             if l.startswith("{")), "")
+                res = json.loads(line)
+            except (ValueError, StopIteration, OSError, subprocess.TimeoutExpired):
+                res = {}
+                break
+            if res.get("ok") or res.get("class") != "input":  # only "no such filings" tries the other form
+                break
         if not res.get("ok"):
             failed += 1
             continue

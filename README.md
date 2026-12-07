@@ -2,7 +2,8 @@
 
 Personal macro news desk. Pulls financial news every 30 seconds, tags each article with the
 tickers it affects, and posts it to Discord with a short AI note on the likely market impact.
-Once a day it posts an AI briefing of the last day's headlines.
+Once a day it posts an AI briefing of the last day's headlines; each key point links the headlines
+it is based on, and a point that cites nothing is dropped.
 
 All AI runs on free models through a local FreeLLMAPI router
 (OpenAI-compatible). Every AI call is time-boxed; if it fails, the alert still posts without the note.
@@ -122,6 +123,5 @@ The units point at `/home/user/.openclaw/workspace-gpt/fin-news-assistant`; chan
 ## Roadmap
 
 - Backup sources with per-source cool-off (Fed, BoE, BoJ feeds, GDELT) so one outage doesn't stop alerts
-- Grounded digest: each claim cites article IDs; claims without a real source are dropped
 - Saved daily digests with a "what changed since yesterday" section
 - v3: `/watch <ticker>` alerts in the Discord app

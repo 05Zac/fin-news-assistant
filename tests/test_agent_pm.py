@@ -61,3 +61,20 @@ class SlotsTest(unittest.TestCase):
         out = agent_pm.build_summary(rows, [], None, datetime(2026, 12, 7, tzinfo=timezone.utc))
         self.assertNotIn("Calendar: CPI", out)
         self.assertIn("Headline 1", out)
+
+
+class GroundTest(unittest.TestCase):
+    def test_points_link_their_sources_and_unsourced_dropped(self):
+        rows = [row(1, title="Gold rises after weak payrolls"), row(2, title="Fed holds rates")]
+        pts = agent_pm.ground_points(["**Gold:** Gold up on soft jobs [1]", "**USD:** Dollar firm",
+                                      "**Watch:** No major news."], rows)
+        self.assertEqual(pts[0], "**Gold:** Gold up on soft jobs. [#1](<https://x.example/1>)")
+        self.assertEqual(pts[1], "**USD:** No sourced news.")
+        self.assertEqual(pts[2], "**Watch:** No major news.")
+
+
+class LooseLayoutTest(unittest.TestCase):
+    def test_label_lines_without_bullets(self):
+        text = "USD: firmer [1]\n**Gold:** up [2]\nStocks: down [3]\nsome chatter"
+        self.assertEqual(agent_pm.clean_points(text)[:3],
+                         ["**USD:** firmer [1]", "**Gold:** up [2]", "**Stocks:** down [3]"])

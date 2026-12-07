@@ -290,6 +290,8 @@ _SUMMARY_SYSTEM = (
     "- Other markets: <oil, crypto, other FX>\n"
     "- Watch: <scheduled events or risks for the next day>\n"
     "Each bullet is one specific sentence of at most 30 words, naming the event behind it. "
+    "Headlines are numbered [n]: end every bullet with the numbers of the headlines it is based on, "
+    "e.g. [3][7], and state nothing those headlines don't support. "
     "If a slot has no news, write '<label>: No major news.' "
     "No bold, no headers, no preamble, and do not repeat the live prices line. "
     "A headline marked (old) was already more than a day old when fetched: treat it as background, "
