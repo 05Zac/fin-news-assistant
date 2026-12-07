@@ -98,6 +98,49 @@ def relative_range(text: str) -> tuple[str, str] | None:
     return f"-{days} days", "9999-12-31"
 
 
+_STOP = set("""a an the and or of to in on for at by with about from into over past last previous
+this that these those what whats what's how why when who which is are was were be been do does did
+doing done has have had news stock stocks share shares price prices company companies week weeks
+day days month months year years today yesterday recent recently latest update tell me us show give
+going doing performing look looking happen happened happening think will would could should any
+summary summarize market markets""".split())
+
+
+def live_company_news(query: str, start: str | None = None, limit: int = ASK_ARTICLES,
+                      get=None) -> list[dict]:
+    """Stocks outside the entities table: find the company on Finnhub and pull its news live.
+    Up to 3 symbol searches per question; [] when nothing matches or no key."""
+    import datetime as dt
+    import requests
+    key = os.getenv("FINNHUB_API_KEY")
+    if not key:
+        return []
+    get = get or (lambda url, params: requests.get(url, params={**params, "token": key}, timeout=15).json())
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z.&-]+", query) if w.lower() not in _STOP][:3]
+    for w in words:
+        try:
+            found = get("https://finnhub.io/api/v1/search", {"q": w}).get("result", [])
+        except Exception:  # noqa: BLE001 - lookup is best effort
+            return []
+        match = next((x for x in found if x.get("type") == "Common Stock" and "." not in x["symbol"]
+                      and (x["symbol"] == w.upper() or re.match(rf"{re.escape(w)}\b", x.get("description", ""), re.I))),
+                     None)
+        if not match:
+            continue
+        today = dt.date.today()
+        frm = (start or "")[:10] if (start or "")[:1].isdigit() else (today - dt.timedelta(days=14)).isoformat()
+        try:
+            items = get("https://finnhub.io/api/v1/company-news",
+                        {"symbol": match["symbol"], "from": frm, "to": today.isoformat()})
+        except Exception:  # noqa: BLE001
+            return []
+        return [{"title": it.get("headline", ""), "url": it.get("url"), "symbols": match["symbol"],
+                 "description": it.get("summary") or "", "source": it.get("source") or "finnhub",
+                 "published_at": dt.datetime.fromtimestamp(int(it.get("datetime") or 0), dt.timezone.utc).isoformat()}
+                for it in items if it.get("headline")][:limit]
+    return []
+
+
 def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
                   days: int = 36500) -> list[sqlite3.Row]:
     """Articles for a ticker/topic/question, newest first: by entity tags, then by title words.
@@ -123,6 +166,10 @@ def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
                 GROUP BY r.id ORDER BY hit DESC, datetime(r.published_at) DESC LIMIT ?""",
             (*codes, start, end, limit),
         ).fetchall()
+    if not named:
+        live = live_company_news(query, start, limit)  # a company we don't track, e.g. Palantir
+        if live:
+            return live
     if not rows:
         words = [w for w in query.split() if len(w) > 2][:4]
         if words:
@@ -180,6 +227,14 @@ def fix_citations(text: str, rows: list) -> str:
             best = max(range(len(docs)), key=lambda i: sum(n in docs[i] for n in nums))
             if any(n in docs[best] for n in nums):
                 line = _CITE_RE.sub("", line).rstrip(" .") + f" [{best + 1}]"
+        elif cited and not nums:
+            # no numbers to check: compare the claim's words with each article's
+            words = {w for w in re.findall(r"[a-z]{4,}", line.lower()) if w not in _STOP}
+            if len(words) >= 3:
+                score = [len(words & set(re.findall(r"[a-z]{4,}", d.lower()))) / len(words) for d in docs]
+                best = max(range(len(docs)), key=score.__getitem__)
+                if max(score[c - 1] for c in cited) < 0.15 and score[best] >= 0.4:
+                    line = _CITE_RE.sub("", line).rstrip(" .") + f" [{best + 1}]"
         out.append(line)
     return "\n".join(out)
 

@@ -109,3 +109,29 @@ class CitationTest(unittest.TestCase):
         out = bot.fix_citations("- Euro at 1.0853, worst since April 2025 [1]\n- Lane backs a hike [1]", rows)
         self.assertEqual(out.splitlines()[0], "- Euro at 1.0853, worst since April 2025 [2]")
         self.assertEqual(out.splitlines()[1], "- Lane backs a hike [1]")
+
+
+class LiveLookupTest(unittest.TestCase):
+    def test_untracked_company_found_on_finnhub(self):
+        import os
+        from unittest import mock
+        calls = []
+        def get(url, params):
+            calls.append(params)
+            if url.endswith("/search"):
+                hit = params["q"].lower() == "palantir"
+                return {"result": [{"symbol": "PLTR", "description": "Palantir Technologies Inc.",
+                                    "type": "Common Stock"}] if hit else
+                        [{"symbol": "CMG", "description": "Chipotle Mexican Grill", "type": "Common Stock"}]}
+            return [{"headline": "Palantir wins Army deal", "url": "https://p.example/1", "datetime": 1764547200}]
+        with mock.patch.dict(os.environ, {"FINNHUB_API_KEY": "k"}):
+            rows = bot.live_company_news("how was palantir doing", get=get)
+            self.assertEqual(rows[0]["title"], "Palantir wins Army deal")
+            self.assertEqual(rows[0]["symbols"], "PLTR")
+            self.assertEqual(bot.live_company_news("chip", get=get), [])  # 'chip' is not Chipotle
+
+    def test_plain_claim_repointed_by_words(self):
+        rows = [{"title": "Gold rises after weak payrolls", "description": "x"},
+                {"title": "Lane says raising interest rates at next ECB meeting is wise", "description": ""}]
+        out = bot.fix_citations("- ECB's Lane backs raising interest rates next meeting [1]", rows)
+        self.assertTrue(out.endswith("[2]"), out)

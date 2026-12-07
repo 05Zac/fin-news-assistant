@@ -119,7 +119,8 @@ class FinnhubTest(unittest.TestCase):
             def json(self): return news
         with mock.patch.dict(os.environ, {"FINNHUB_API_KEY": "k"}):
             items = sources.fetch_finnhub(50, conn, get=lambda p: R() if p["symbol"] == "AAPL" else R.__new__(R),
-                                          sleep=lambda s: None)
+                                          sleep=lambda s: None, resolve=lambda u: u + "?real")
         aapl = [i for i in items if i["title"] == "Apple unveils new iPhone"]
         self.assertTrue(aapl)
+        self.assertEqual(aapl[0]["url"], "https://n.example/1?real")
         self.assertFalse(any("ETFs" in i["title"] or i["url"].endswith("/3") for i in items))

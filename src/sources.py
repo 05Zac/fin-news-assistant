@@ -342,7 +342,18 @@ def fetch_moomoo(limit: int = 30, search=None) -> list[dict]:
 FINNHUB_URL = "https://finnhub.io/api/v1/company-news"
 
 
-def fetch_finnhub(limit: int, conn: sqlite3.Connection, get=None, sleep=time.sleep) -> list[dict]:
+def finnhub_real_url(url: str) -> str:
+    """finnhub.io/api/news?id=... redirects once to the publisher; keep the publisher's link."""
+    try:
+        resp = requests.get(url, allow_redirects=False, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+        loc = resp.headers.get("location", "")
+        return loc if resp.status_code in (301, 302, 303, 307, 308) and loc.startswith("http") else url
+    except requests.RequestException:
+        return url
+
+
+def fetch_finnhub(limit: int, conn: sqlite3.Connection, get=None, sleep=time.sleep,
+                  resolve=finnhub_real_url) -> list[dict]:
     """Company news for each tracked stock (Finnhub free tier, 60 calls/min). Only items whose
     headline names the company: the feed is mostly roundups and listicles otherwise."""
     import entities
@@ -372,7 +383,7 @@ def fetch_finnhub(limit: int, conn: sqlite3.Connection, get=None, sleep=time.sle
             if ticker not in named:
                 continue
             out.append({
-                "uuid": f"finnhub:{it.get('id')}", "title": title, "url": it["url"],
+                "uuid": f"finnhub:{it.get('id')}", "title": title, "url": resolve(it["url"]),
                 "description": (it.get("summary") or "").strip(),
                 "published_at": datetime.fromtimestamp(int(it.get("datetime") or 0), timezone.utc).isoformat(),
                 "entities": [], "_source": "finnhub",
