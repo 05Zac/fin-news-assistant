@@ -280,6 +280,8 @@ def main() -> None:
         if guild:
             tree.copy_global_to(guild=guild)
             await tree.sync(guild=guild)
+            tree.clear_commands(guild=None)
+            await tree.sync()  # drop any global copies so the server doesn't list each command twice
         else:
             await tree.sync()  # global commands can take up to an hour to appear
         print(f"[bot] ready as {client.user}", flush=True)
