@@ -51,3 +51,35 @@ class MonthTest(unittest.TestCase):
         self.assertEqual(bot.month_range("Jan 2026 CPI", today), ("2026-01-01", "2026-02-01"))
         self.assertIsNone(bot.month_range("Fed may hike", today))
         self.assertIsNone(bot.month_range("why is gold up", today))
+
+
+class AskModesTest(BotTest):
+    def test_link_is_fetched_and_summarized(self):
+        seen = {}
+        def chat(msgs):
+            seen["user"] = msgs[1]["content"]
+            return "TL;DR: Gold up.", {}
+        out = bot.answer(self.conn, "sum this https://news.example/gold-story please", chat=chat,
+                         fetch=lambda url: "Gold rose 2% after payrolls missed. " * 10)
+        self.assertIn("https://news.example/gold-story", seen["user"])
+        self.assertIn("Gold rose 2%", seen["user"])
+        self.assertTrue(out.startswith("TL;DR: Gold up.") and "<https://news.example/gold-story>" in out)
+
+    def test_unreadable_link_says_so(self):
+        def boom(url):
+            raise ValueError("that link isn't a public web page")
+        out = bot.answer(self.conn, "http://127.0.0.1:3001/x", chat=lambda m: ("x", {}), fetch=boom)
+        self.assertIn("couldn't read that link (that link isn't a public web page)", out)
+
+    def test_empty_is_recap_and_topic_is_summary(self):
+        asked = []
+        chat = lambda msgs: (asked.append(msgs[1]["content"]) or "TL;DR: ok [1]", {})  # noqa: E731
+        bot.answer(self.conn, "", chat=chat)
+        bot.answer(self.conn, "NVDA", chat=chat)
+        self.assertIn("most important market news", asked[0])
+        self.assertIn("Summarize the recent news about NVDA", asked[1])
+        self.assertIn("Nvidia slumps", asked[1])
+
+    def test_private_addresses_refused(self):
+        for url in ("http://127.0.0.1:3001/", "http://192.168.0.10/", "file:///etc/passwd", "http://localhost/"):
+            self.assertFalse(bot._public_url(url), url)

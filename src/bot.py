@@ -24,16 +24,26 @@ from config import db_path  # noqa: E402
 
 SEARCH_ONLY_SQL = "('gdelt', 'ecb_fx')"  # see sources.SEARCH_ONLY
 NEWS_LIMIT = 8
-ASK_ARTICLES = 15
+ASK_ARTICLES = 40
 ASK_COOLDOWN_S = 30
-ASK_BUDGET_S = 60  # Discord lets a deferred reply wait 15 min; users won't
+ASK_BUDGET_S = 120  # Discord lets a deferred reply wait 15 min; users won't
 
 _ASK_SYSTEM = (
     "You are a financial news assistant. Answer the user's question using ONLY the numbered "
     "articles given (each starts with its date; today is {today}). Prefer the newest articles "
     "unless the question asks about an earlier time. Cite articles as [n] after each claim. If the articles do not answer the "
-    "question, say so plainly. At most 5 short bullets or 120 words. No investment advice."
+    "question, say so plainly. Start with one line 'TL;DR: <one sentence>', then up to 8 "
+    "bullets (350 words in all), grouped by theme when there are several. No investment advice."
 )
+_LINK_SYSTEM = (
+    "You are a financial news assistant. Summarize the article text given. Start with one line "
+    "'TL;DR: <one sentence>', then up to 8 bullets with the key facts and numbers, then one "
+    "line 'Market impact: <assets likely affected and which way>'. Use only the article text. "
+    "No investment advice."
+)
+_URL_RE = re.compile(r"https?://[^\s<>]+")
+LINK_MAX_BYTES = 2_000_000
+LINK_CHARS = 20000
 
 
 def connect() -> sqlite3.Connection:
@@ -115,18 +125,94 @@ def latest_brief(conn: sqlite3.Connection) -> str:
     return row[0] if row else "No briefing yet."
 
 
-def answer(conn: sqlite3.Connection, question: str, chat=None) -> str:
-    """Grounded answer: retrieve articles first, then the AI may use only those."""
-    rows = find_articles(conn, question, limit=ASK_ARTICLES)
+def _public_url(url: str) -> bool:
+    """Only fetch public web pages: a user-supplied link must not reach this machine or the LAN."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
+    except OSError:
+        return False
+    return all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global for i in infos)
+
+
+def fetch_page(url: str) -> str:
+    """Article text of a public page, following at most 3 redirects, each one checked."""
+    import requests
+    from sources import UA, _ArticleText
+    for _ in range(4):
+        if not _public_url(url):
+            raise ValueError("that link isn't a public web page")
+        resp = requests.get(url, headers=UA, timeout=20, stream=True, allow_redirects=False)
+        if resp.is_redirect:
+            url = requests.compat.urljoin(url, resp.headers.get("location", ""))
+            continue
+        resp.raise_for_status()
+        page = resp.raw.read(LINK_MAX_BYTES, decode_content=True).decode(resp.encoding or "utf-8", "replace")
+        for container in ("article", "main", "body"):
+            parser = _ArticleText(lambda tag, attrs, c=container: tag == c)
+            parser.feed(page)
+            if len(" ".join(parser.paras)) > 300:
+                return " ".join(parser.paras)[:LINK_CHARS]
+        return " ".join(parser.paras)[:LINK_CHARS]
+    raise ValueError("too many redirects")
+
+
+def _default_chat(msgs):
+    return llm._guarded_chat(msgs, budget=ASK_BUDGET_S, max_tokens=4000, temperature=0.2, timeout=90)
+
+
+def summarize_link(conn: sqlite3.Connection, url: str, chat=None, fetch=fetch_page) -> str:
+    try:
+        text = fetch(url)
+    except Exception as exc:  # noqa: BLE001 - any fetch failure becomes a plain reply
+        text, err = "", str(exc)
+    else:
+        err = "no readable article text"
+    if len(text) < 200:  # paywalled or script-only page: fall back to what the DB stored
+        row = conn.execute("SELECT title, description FROM raw_events WHERE url = ?", (url,)).fetchone()
+        text = f"{row[0]}. {row[1] or ''}" if row else text
+    if len(text) < 80:
+        return f"I couldn't read that link ({err})."
+    out, _meta = (chat or _default_chat)([
+        {"role": "system", "content": _LINK_SYSTEM + llm._ANSWER_RULE},
+        {"role": "user", "content": f"Article ({url}):\n{text}"},
+    ])
+    return f"{out}\n\n**Source**\n<{url}>" if out else "The AI didn't answer in time. Try again in a minute."
+
+
+def recent_articles(conn: sqlite3.Connection, limit: int = ASK_ARTICLES) -> list[sqlite3.Row]:
+    return conn.execute(
+        f"""SELECT id, title, url, published_at, symbols, description, source FROM raw_events
+            WHERE source NOT IN {SEARCH_ONLY_SQL} AND source != 'forexfactory'
+            ORDER BY datetime(published_at) DESC LIMIT ?""", (limit,)).fetchall()
+
+
+def answer(conn: sqlite3.Connection, question: str, chat=None, fetch=fetch_page) -> str:
+    """/ask: a link is summarized; empty = latest-news recap; a bare topic = topic summary;
+    otherwise a grounded answer from the matching articles. Every reply starts with a TL;DR."""
+    question = question.strip()
+    url = _URL_RE.search(question)
+    if url:
+        return summarize_link(conn, url.group(0), chat, fetch)
+    if not question:
+        rows = recent_articles(conn)
+        question = "Summarize the most important market news right now and what it means for markets."
+    else:
+        rows = find_articles(conn, question, limit=ASK_ARTICLES)
+        if "?" not in question and len(question.split()) <= 3:
+            question = f"Summarize the recent news about {question} and its likely market impact."
     if not rows:
-        return "I couldn't find recent news about that. Try `/news` with a ticker, e.g. `/news NVDA`."
+        return "I couldn't find news about that. Try `/news` with a ticker, e.g. `/news NVDA`."
     block = "\n".join(
-        f"[{i}] {r['published_at'][:16]} {r['title']}. {(r['description'] or '')[:300]}"
+        f"[{i}] {r['published_at'][:16]} {r['title']}. {(r['description'] or '')[:800]}"
         for i, r in enumerate(rows, 1)
     )
-    chat = chat or (lambda msgs: llm._guarded_chat(msgs, budget=ASK_BUDGET_S, max_tokens=1500,
-                                                   temperature=0.2, timeout=45))
-    text, _meta = chat([
+    text, _meta = (chat or _default_chat)([
         {"role": "system", "content": _ASK_SYSTEM.format(today=time.strftime("%Y-%m-%d")) + llm._ANSWER_RULE},
         {"role": "user", "content": f"Articles:\n{block}\n\nQuestion: {question}"},
     ])
@@ -171,9 +257,9 @@ def main() -> None:
             text = latest_brief(conn)
         await send_parts(interaction, text)
 
-    @tree.command(name="ask", description="Ask about recent market news; answers cite the articles used")
-    @app_commands.describe(question="e.g. what's moving chip stocks this week?")
-    async def ask(interaction: discord.Interaction, question: str):
+    @tree.command(name="ask", description="Ask about the news, summarize a link or topic, or leave empty for a recap")
+    @app_commands.describe(question="A question, an article link, a ticker/topic, or empty for a news recap")
+    async def ask(interaction: discord.Interaction, question: str = ""):
         wait = ASK_COOLDOWN_S - (time.monotonic() - last_ask.get(interaction.user.id, -1e9))
         if wait > 0:
             await interaction.response.send_message(f"Slow down a little: try again in {int(wait)}s.",
@@ -184,10 +270,10 @@ def main() -> None:
 
         def run() -> str:
             with closing(connect()) as conn:
-                return answer(conn, question[:300])
+                return answer(conn, question[:500])
 
         text = await asyncio.to_thread(run)
-        await send_parts(interaction, f"> {question[:300]}\n{text}")
+        await send_parts(interaction, f"> {question[:300] or 'Latest news recap'}\n{text}")
 
     @client.event
     async def on_ready():
