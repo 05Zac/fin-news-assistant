@@ -1,0 +1,42 @@
+"""Tests for bot.py search and grounded answers. Run: python3 -m unittest discover -s tests"""
+import sqlite3
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+import bot  # noqa: E402
+import store  # noqa: E402
+
+
+class BotTest(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.executescript((ROOT / "schema.sql").read_text())
+        store.migrate(self.conn)
+        now = datetime.now(timezone.utc).isoformat()
+        for i, title in enumerate(["Nvidia slumps as chip selloff deepens", "Gold rises after weak payrolls",
+                                   "Microchip prices rise as AI demand outstrips supply"]):
+            store.insert_article(self.conn, "investinglive", {
+                "title": title, "description": "x", "url": f"https://a.example/{i}", "published_at": now})
+        self.conn.row_factory = sqlite3.Row
+
+    def test_news_by_ticker_and_topic(self):
+        self.assertEqual([r["title"] for r in bot.find_articles(self.conn, "NVDA")][0],
+                         "Nvidia slumps as chip selloff deepens")
+        self.assertEqual(len(bot.find_articles(self.conn, "gold")), 1)
+        self.assertEqual(len(bot.find_articles(self.conn, "semiconductors")), 2)
+        self.assertIn("No news", bot.format_news("zzz", bot.find_articles(self.conn, "zzz")))
+
+    def test_answer_cites_only_used_articles(self):
+        fake = lambda msgs: ("- Gold rose on weak jobs data [1]. [9]", {})  # noqa: E731
+        out = bot.answer(self.conn, "why did gold move?", chat=fake)
+        self.assertIn("**Sources**\n[1] [Gold rises after weak payrolls]", out)
+        self.assertNotIn("[9] [", out)
+
+    def test_answer_falls_back_to_articles_when_ai_fails(self):
+        out = bot.answer(self.conn, "what about Nvidia?", chat=lambda msgs: (None, {}))
+        self.assertIn("didn't answer in time", out)
+        self.assertIn("Nvidia slumps", out)

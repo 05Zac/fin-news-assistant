@@ -46,6 +46,20 @@ python3 src/entities.py --retag                 # re-tag every stored article
 python3 src/entities.py --llm-untagged 60       # AI tickers for untagged articles
 ```
 
+### Discord app (`src/bot.py`)
+
+A bot for your server, on top of the same database:
+
+- `/news <ticker or topic>`: the latest tagged articles (`NVDA`, `gold`, `semiconductors`), no AI.
+- `/ask <question>`: finds matching articles first, then the free AI answers using only those and
+  cites them as `[n]` with links. If the AI fails, it lists the articles instead. One question per
+  user every 30s.
+- `/brief`: the latest daily briefing.
+
+Setup: create an application at discord.com/developers, add a bot, copy its token into
+`DISCORD_BOT_TOKEN`, invite it with the `bot` and `applications.commands` scopes, then
+`systemctl --user enable --now fin-bot.service`.
+
 ### Storage (`src/store.py`)
 
 SQLite in WAL mode (`data/fin_news.db`, gitignored). `insert_article()` is the only write path:
@@ -71,6 +85,7 @@ src/
   ingest.py         Marketaux + Forex Factory calendar
   resolver.py       resolve article links
   agent_pm.py       daily AI digest
+  bot.py            Discord app: /news, /ask, /brief
   validate.py       AI verifier
   llm.py            FreeLLMAPI client (answer extraction, retries, time budget)
   price.py          live quotes (Finnhub, Yahoo fallback)
@@ -85,7 +100,7 @@ schema.sql
 
 ```bash
 cp .env.example .env          # fill in the values; never commit .env
-pip install requests
+pip install requests discord.py
 python3 -c "import sqlite3; sqlite3.connect('data/fin_news.db').executescript(open('schema.sql').read())"
 python3 -m unittest discover -s tests
 
@@ -106,4 +121,4 @@ The units point at `/home/user/.openclaw/workspace-gpt/fin-news-assistant`; chan
 - Backup sources with per-source cool-off (Fed, BoE, BoJ feeds, GDELT) so one outage doesn't stop alerts
 - Grounded digest: each claim cites article IDs; claims without a real source are dropped
 - Saved daily digests with a "what changed since yesterday" section
-- v3: interactive Discord app built on the ticker tags
+- v3: `/watch <ticker>` alerts in the Discord app

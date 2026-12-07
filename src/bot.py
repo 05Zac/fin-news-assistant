@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+bot.py — v3 Discord app: /news, /ask, /brief over the fin-news DB.
+
+Runs as a gateway bot (no public URL needed). Reads the DB read-only.
+Env: DISCORD_BOT_TOKEN, optional DISCORD_GUILD_ID (commands appear instantly in that server),
+FREE_API_KEY / FREE_API_BASE for /ask.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import sqlite3
+import sys
+import time
+from contextlib import closing
+
+sys.path.insert(0, os.path.dirname(__file__))
+import entities  # noqa: E402
+import llm  # noqa: E402
+from agent_pm import split_message  # noqa: E402
+from config import db_path  # noqa: E402
+
+SEARCH_ONLY_SQL = "('gdelt', 'ecb_fx')"  # see sources.SEARCH_ONLY
+NEWS_LIMIT = 8
+ASK_ARTICLES = 15
+ASK_COOLDOWN_S = 30
+ASK_BUDGET_S = 60  # Discord lets a deferred reply wait 15 min; users won't
+
+_ASK_SYSTEM = (
+    "You are a financial news assistant. Answer the user's question using ONLY the numbered "
+    "articles given. Cite articles as [n] after each claim. If the articles do not answer the "
+    "question, say so plainly. At most 5 short bullets or 120 words. No investment advice."
+)
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(f"file:{db_path()}?mode=ro", uri=True, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
+                  days: int = 7) -> list[sqlite3.Row]:
+    """Recent articles for a ticker/topic/question: by entity tags first, then by title words."""
+    codes = [t["code"] for t in entities.tag_text(conn, query)]
+    since = f"-{days} days"
+    rows: list[sqlite3.Row] = []
+    if codes:
+        marks = ",".join("?" * len(codes))
+        # an article named in its headline ranks above one tagged by body or fan-out
+        rows = conn.execute(
+            f"""SELECT r.id, r.title, r.url, r.published_at, r.symbols, r.description, r.source,
+                       MAX(ae.in_title) AS hit
+                FROM article_entities ae JOIN raw_events r ON r.id = ae.article_id
+                WHERE ae.entity_code IN ({marks}) AND r.source NOT IN {SEARCH_ONLY_SQL}
+                  AND r.source != 'forexfactory'
+                  AND datetime(r.published_at) >= datetime('now', ?)
+                GROUP BY r.id ORDER BY hit DESC, datetime(r.published_at) DESC LIMIT ?""",
+            (*codes, since, limit),
+        ).fetchall()
+    if not rows:
+        words = [w for w in query.split() if len(w) > 2][:4]
+        if words:
+            where = " AND ".join("r.title LIKE ?" for _ in words)
+            rows = conn.execute(
+                f"""SELECT r.id, r.title, r.url, r.published_at, r.symbols, r.description, r.source
+                    FROM raw_events r WHERE {where} AND r.source NOT IN {SEARCH_ONLY_SQL}
+                      AND datetime(r.published_at) >= datetime('now', ?)
+                    ORDER BY datetime(r.published_at) DESC LIMIT ?""",
+                (*[f"%{w}%" for w in words], since, limit),
+            ).fetchall()
+    return rows
+
+
+def _line(r: sqlite3.Row, n: int | None = None) -> str:
+    title = (r["title"] or "(no title)").strip().replace("[", "(").replace("]", ")")
+    link = f"[{title}](<{r['url']}>)" if r["url"] else title
+    day = (r["published_at"] or "")[:10]
+    tags = f" `{r['symbols'].replace(',', ', ')}`" if r["symbols"] else ""
+    return f"{f'[{n}] ' if n else '- '}{link} · {day}{tags}"
+
+
+def format_news(query: str, rows: list[sqlite3.Row]) -> str:
+    if not rows:
+        return f"No news for **{query}** in the last 7 days."
+    return "\n".join([f"**Latest news: {query}**", *(_line(r) for r in rows)])
+
+
+def latest_brief(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT summary_text FROM summaries ORDER BY id DESC LIMIT 1").fetchone()
+    return row[0] if row else "No briefing yet."
+
+
+def answer(conn: sqlite3.Connection, question: str, chat=None) -> str:
+    """Grounded answer: retrieve articles first, then the AI may use only those."""
+    rows = find_articles(conn, question, limit=ASK_ARTICLES)
+    if not rows:
+        return "I couldn't find recent news about that. Try `/news` with a ticker, e.g. `/news NVDA`."
+    block = "\n".join(
+        f"[{i}] {r['published_at'][:16]} {r['title']}. {(r['description'] or '')[:300]}"
+        for i, r in enumerate(rows, 1)
+    )
+    chat = chat or (lambda msgs: llm._guarded_chat(msgs, budget=ASK_BUDGET_S, max_tokens=1500,
+                                                   temperature=0.2, timeout=45))
+    text, _meta = chat([
+        {"role": "system", "content": _ASK_SYSTEM + llm._ANSWER_RULE},
+        {"role": "user", "content": f"Articles:\n{block}\n\nQuestion: {question}"},
+    ])
+    if not text:
+        return "The AI didn't answer in time. Here are the articles I found:\n" + "\n".join(
+            _line(r, i) for i, r in enumerate(rows[:NEWS_LIMIT], 1))
+    used = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(rows)})
+    sources = [_line(rows[n - 1], n) for n in used] or [_line(r, i) for i, r in enumerate(rows[:3], 1)]
+    return f"{text}\n\n**Sources**\n" + "\n".join(sources)
+
+
+def main() -> None:
+    import discord
+    from discord import app_commands
+
+    token = os.getenv("DISCORD_BOT_TOKEN")
+    if not token:
+        sys.exit("DISCORD_BOT_TOKEN is not set")
+    guild = discord.Object(int(os.environ["DISCORD_GUILD_ID"])) if os.getenv("DISCORD_GUILD_ID") else None
+
+    client = discord.Client(intents=discord.Intents.default())
+    tree = app_commands.CommandTree(client)
+    last_ask: dict[int, float] = {}  # shortcut: in-memory cooldown, resets on restart; fine for a small server
+    none = discord.AllowedMentions.none()
+
+    async def send_parts(interaction: discord.Interaction, text: str) -> None:
+        for part in split_message(text):
+            await interaction.followup.send(part, allowed_mentions=none, suppress_embeds=True)
+
+    @tree.command(name="news", description="Latest news for a ticker or topic, e.g. NVDA, gold, chips")
+    @app_commands.describe(query="Ticker or topic")
+    async def news(interaction: discord.Interaction, query: str):
+        await interaction.response.defer()
+        with closing(connect()) as conn:
+            text = format_news(query, find_articles(conn, query))
+        await send_parts(interaction, text)
+
+    @tree.command(name="brief", description="Today's daily briefing")
+    async def brief(interaction: discord.Interaction):
+        await interaction.response.defer()
+        with closing(connect()) as conn:
+            text = latest_brief(conn)
+        await send_parts(interaction, text)
+
+    @tree.command(name="ask", description="Ask about recent market news; answers cite the articles used")
+    @app_commands.describe(question="e.g. what's moving chip stocks this week?")
+    async def ask(interaction: discord.Interaction, question: str):
+        wait = ASK_COOLDOWN_S - (time.monotonic() - last_ask.get(interaction.user.id, -1e9))
+        if wait > 0:
+            await interaction.response.send_message(f"Slow down a little: try again in {int(wait)}s.",
+                                                    ephemeral=True)
+            return
+        last_ask[interaction.user.id] = time.monotonic()
+        await interaction.response.defer(thinking=True)
+
+        def run() -> str:
+            with closing(connect()) as conn:
+                return answer(conn, question[:300])
+
+        text = await asyncio.to_thread(run)
+        await send_parts(interaction, f"> {question[:300]}\n{text}")
+
+    @client.event
+    async def on_ready():
+        if guild:
+            tree.copy_global_to(guild=guild)
+            await tree.sync(guild=guild)
+        else:
+            await tree.sync()  # global commands can take up to an hour to appear
+        print(f"[bot] ready as {client.user}", flush=True)
+
+    client.run(token, log_handler=None)
+
+
+if __name__ == "__main__":
+    main()
