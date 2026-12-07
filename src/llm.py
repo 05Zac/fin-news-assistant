@@ -281,11 +281,17 @@ def market_impact_note(
 
 _SUMMARY_SYSTEM = (
     "You are the PM analyst for a USD/XAU (gold) + macro news desk. Given a list of recent "
-    "headlines and optional live prices, write a tight briefing: 4-6 bullet points covering "
-    "the dominant themes, USD and gold bias, and any scheduled risk events to watch. "
-    "Each bullet is one sentence of at most 35 words. "
-    "Plain text bullets starting with '- ', no bold, no markdown headers, no preamble, "
-    "and do not repeat the live prices line. "
+    "headlines and optional live prices, write exactly 6 bullets, in this order, each starting "
+    "with its label:\n"
+    "- USD: <dollar direction and the main reason>\n"
+    "- Gold: <gold direction and the main reason>\n"
+    "- Stocks: <equities and notable single stocks>\n"
+    "- Rates & central banks: <Fed, ECB, BoJ and other central bank news>\n"
+    "- Other markets: <oil, crypto, other FX>\n"
+    "- Watch: <scheduled events or risks for the next day>\n"
+    "Each bullet is one specific sentence of at most 30 words, naming the event behind it. "
+    "If a slot has no news, write '<label>: No major news.' "
+    "No bold, no headers, no preamble, and do not repeat the live prices line. "
     "A headline marked (old) was already more than a day old when fetched: treat it as background, "
     "not as today's news."
 )

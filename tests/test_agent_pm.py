@@ -41,3 +41,23 @@ class DigestTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlotsTest(unittest.TestCase):
+    def test_points_follow_fixed_slots(self):
+        text = "- Gold: up on soft jobs\n- USD: weaker after NFP\n- Watch: CPI Tuesday\n- Stocks: Nvidia slips"
+        pts = agent_pm.clean_points(text)
+        self.assertEqual([p.split(":**")[0] for p in pts], [f"**{s}" for s in agent_pm.SUMMARY_SLOTS])
+        self.assertEqual(pts[0], "**USD:** weaker after NFP")
+        self.assertEqual(pts[3], "**Rates & central banks:** No major news.")
+
+    def test_prompt_names_every_slot(self):
+        import llm
+        for slot in agent_pm.SUMMARY_SLOTS:
+            self.assertIn(f"- {slot}:", llm._SUMMARY_SYSTEM)
+
+    def test_calendar_rows_not_in_headlines(self):
+        rows = [row(0, source="forexfactory", title="Calendar: CPI"), row(1)]
+        out = agent_pm.build_summary(rows, [], None, datetime(2026, 12, 7, tzinfo=timezone.utc))
+        self.assertNotIn("Calendar: CPI", out)
+        self.assertIn("Headline 1", out)

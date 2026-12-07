@@ -207,6 +207,9 @@ _BULLET_RE = re.compile(r"^\s*(?:[-*\u2022\u2013]|\d+[.)])\s+(.*\S)")
 _MD_RE = re.compile(r"\*\*|__|^#+\s*")
 
 
+SUMMARY_SLOTS = ("USD", "Gold", "Stocks", "Rates & central banks", "Other markets", "Watch")  # keep in step with llm._SUMMARY_SYSTEM
+
+
 def clean_points(text: str | None) -> list[str]:
     """The AI's bullets, whatever style the model used, as plain '- ' lines (max MAX_POINTS)."""
     points = []
@@ -217,7 +220,15 @@ def clean_points(text: str | None) -> list[str]:
         point = _MD_RE.sub("", m.group(1)).strip()
         if point and not point.lower().startswith("live:"):
             points.append(point)
-    return points[:MAX_POINTS]
+    # same slots in the same order every day; a slot the model skipped shows as no news
+    by_slot = {}
+    for point in points:
+        label, _, rest = point.partition(":")
+        if label.strip() in SUMMARY_SLOTS and rest.strip() and label.strip() not in by_slot:
+            by_slot[label.strip()] = rest.strip()
+    if len(by_slot) < 3:  # model ignored the slots: keep what it wrote rather than lose it
+        return points[:MAX_POINTS]
+    return [f"**{slot}:** {by_slot.get(slot, 'No major news.')}" for slot in SUMMARY_SLOTS]
 
 
 def build_summary(rows: list[sqlite3.Row], points: list[str], live_line: str | None,
@@ -230,13 +241,14 @@ def build_summary(rows: list[sqlite3.Row], points: list[str], live_line: str | N
     lines += ["", "**Key points**"]
     lines += [f"- {p}" for p in points] or ["_AI summary unavailable today \u2014 see the headlines below._"]
     lines += ["", "**Top headlines**"]
-    for r in rows[:TOP_HEADLINES]:
+    news = [r for r in rows if r["source"] != "forexfactory"]  # calendar entries are not headlines
+    for r in news[:TOP_HEADLINES]:
         title = (r["title"] or "(no title)").strip().replace("[", "(").replace("]", ")")
         title = f"[{title}](<{r['url']}>)" if r["url"] else title
         tags = f" `{r['symbols'].replace(',', ', ')}`" if r["symbols"] else ""
         lines.append(f"- {title}{tags}{_meta_tag(r)}")
-    if len(rows) > TOP_HEADLINES:
-        lines.append(f"_+{len(rows) - TOP_HEADLINES} more in the last {len(rows)} articles_")
+    if len(news) > TOP_HEADLINES:
+        lines.append(f"_+{len(news) - TOP_HEADLINES} more in the last {len(rows)} articles_")
     return "\n".join(lines)
 
 
