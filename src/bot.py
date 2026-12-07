@@ -30,7 +30,8 @@ ASK_BUDGET_S = 60  # Discord lets a deferred reply wait 15 min; users won't
 
 _ASK_SYSTEM = (
     "You are a financial news assistant. Answer the user's question using ONLY the numbered "
-    "articles given. Cite articles as [n] after each claim. If the articles do not answer the "
+    "articles given (each starts with its date; today is {today}). Prefer the newest articles "
+    "unless the question asks about an earlier time. Cite articles as [n] after each claim. If the articles do not answer the "
     "question, say so plainly. At most 5 short bullets or 120 words. No investment advice."
 )
 
@@ -41,11 +42,32 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august",
+           "september", "october", "november", "december")
+_MONTH_RE = re.compile(r"\b(" + "|".join(m[:3] for m in _MONTHS) + r")[a-z]*\b(?:\s+(20\d\d))?", re.I)
+
+
+def month_range(text: str, today=None) -> tuple[str, str] | None:
+    """('2026-10-01', '2026-11-01') when the text names a month; the latest one not in the future."""
+    import datetime as dt
+    today = today or dt.date.today()
+    m = _MONTH_RE.search(text)
+    if not m or (m.group(1).lower() == "may" and not m.group(2)):  # "may" is usually the verb
+        return None
+    month = [x[:3] for x in _MONTHS].index(m.group(1).lower()[:3]) + 1
+    year = int(m.group(2)) if m.group(2) else today.year - (month > today.month)
+    end = dt.date(year + (month == 12), month % 12 + 1, 1)
+    return dt.date(year, month, 1).isoformat(), end.isoformat()
+
+
 def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
-                  days: int = 7) -> list[sqlite3.Row]:
-    """Recent articles for a ticker/topic/question: by entity tags first, then by title words."""
+                  days: int = 36500) -> list[sqlite3.Row]:
+    """Articles for a ticker/topic/question, newest first: by entity tags, then by title words.
+    Searches the whole database by default."""
     codes = [t["code"] for t in entities.tag_text(conn, query)]
-    since = f"-{days} days"
+    start, end = month_range(query) or (f"-{days} days", "9999-12-31")
+    if not start[0].isdigit():
+        start = conn.execute("SELECT datetime('now', ?)", (start,)).fetchone()[0]
     rows: list[sqlite3.Row] = []
     if codes:
         marks = ",".join("?" * len(codes))
@@ -56,9 +78,9 @@ def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
                 FROM article_entities ae JOIN raw_events r ON r.id = ae.article_id
                 WHERE ae.entity_code IN ({marks}) AND r.source NOT IN {SEARCH_ONLY_SQL}
                   AND r.source != 'forexfactory'
-                  AND datetime(r.published_at) >= datetime('now', ?)
+                  AND datetime(r.published_at) >= datetime(?) AND datetime(r.published_at) < datetime(?)
                 GROUP BY r.id ORDER BY hit DESC, datetime(r.published_at) DESC LIMIT ?""",
-            (*codes, since, limit),
+            (*codes, start, end, limit),
         ).fetchall()
     if not rows:
         words = [w for w in query.split() if len(w) > 2][:4]
@@ -67,9 +89,9 @@ def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
             rows = conn.execute(
                 f"""SELECT r.id, r.title, r.url, r.published_at, r.symbols, r.description, r.source
                     FROM raw_events r WHERE {where} AND r.source NOT IN {SEARCH_ONLY_SQL}
-                      AND datetime(r.published_at) >= datetime('now', ?)
+                      AND datetime(r.published_at) >= datetime(?) AND datetime(r.published_at) < datetime(?)
                     ORDER BY datetime(r.published_at) DESC LIMIT ?""",
-                (*[f"%{w}%" for w in words], since, limit),
+                (*[f"%{w}%" for w in words], start, end, limit),
             ).fetchall()
     return rows
 
@@ -84,7 +106,7 @@ def _line(r: sqlite3.Row, n: int | None = None) -> str:
 
 def format_news(query: str, rows: list[sqlite3.Row]) -> str:
     if not rows:
-        return f"No news for **{query}** in the last 7 days."
+        return f"No news for **{query}** in the database."
     return "\n".join([f"**Latest news: {query}**", *(_line(r) for r in rows)])
 
 
@@ -105,7 +127,7 @@ def answer(conn: sqlite3.Connection, question: str, chat=None) -> str:
     chat = chat or (lambda msgs: llm._guarded_chat(msgs, budget=ASK_BUDGET_S, max_tokens=1500,
                                                    temperature=0.2, timeout=45))
     text, _meta = chat([
-        {"role": "system", "content": _ASK_SYSTEM + llm._ANSWER_RULE},
+        {"role": "system", "content": _ASK_SYSTEM.format(today=time.strftime("%Y-%m-%d")) + llm._ANSWER_RULE},
         {"role": "user", "content": f"Articles:\n{block}\n\nQuestion: {question}"},
     ])
     if not text:

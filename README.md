@@ -50,7 +50,7 @@ python3 src/entities.py --llm-untagged 60       # AI tickers for untagged articl
 
 A bot for your server, on top of the same database:
 
-- `/news <ticker or topic>`: the latest tagged articles (`NVDA`, `gold`, `semiconductors`), no AI.
+- `/news <ticker or topic>`: the latest tagged articles from the whole database, newest first (`NVDA`, `gold`, `semiconductors`), no AI.
 - `/ask <question>`: finds matching articles first, then the free AI answers using only those and
   cites them as `[n]` with links. If the AI fails, it lists the articles instead. One question per
   user every 30s.

@@ -40,3 +40,14 @@ class BotTest(unittest.TestCase):
         out = bot.answer(self.conn, "what about Nvidia?", chat=lambda msgs: (None, {}))
         self.assertIn("didn't answer in time", out)
         self.assertIn("Nvidia slumps", out)
+
+
+class MonthTest(unittest.TestCase):
+    def test_month_range(self):
+        import datetime as dt
+        today = dt.date(2026, 12, 7)
+        self.assertEqual(bot.month_range("gold in October?", today), ("2026-10-01", "2026-11-01"))
+        self.assertEqual(bot.month_range("what about dec", today), ("2026-12-01", "2027-01-01"))
+        self.assertEqual(bot.month_range("Jan 2026 CPI", today), ("2026-01-01", "2026-02-01"))
+        self.assertIsNone(bot.month_range("Fed may hike", today))
+        self.assertIsNone(bot.month_range("why is gold up", today))
