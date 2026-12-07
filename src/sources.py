@@ -18,6 +18,7 @@ Normalised article dict (same shape as flash_xau.fetch_investinglive):
 """
 
 import html
+import os
 import re
 import sqlite3
 import time
@@ -46,7 +47,9 @@ GDELT_GAP_S = 15
 # Sources that are stored for search only: no Discord alert, not in digest/verifier.
 # Keep in sync with the `source NOT IN (...)` filters in agent_pm, flash_notify, resolver, validate.
 SEARCH_ONLY = {"gdelt", "ecb_fx"}
-COOLOFF_MIN = {"fed": 30, "ecb": 30, "ecb_fx": 120, "gdelt": 50, "sec": 120, "moomoo": 50}  # gdelt < 1h so the next hourly run still tries
+# stored and searchable by the bot, but too many to alert on or put in the digest (same NOT IN filters)
+QUIET = {"finnhub"}
+COOLOFF_MIN = {"fed": 30, "ecb": 30, "ecb_fx": 120, "gdelt": 50, "sec": 120, "moomoo": 50, "finnhub": 50}  # gdelt < 1h so the next hourly run still tries
 
 
 class RateLimited(Exception):
@@ -275,7 +278,7 @@ def fetch_gdelt(limit: int = 250, sleep=time.sleep) -> list[dict]:
 
 
 MOOMOO_KEYWORDS = ("gold", "Fed", "dollar", "oil", "Nvidia", "chips", "earnings", "tariffs")  # <=10 searches per 30s
-MOOMOO_SKIP = {"reuters", "bloomberg"}  # Zac: skip reuters n bloomberg
+SKIP_PUBLISHERS = {"reuters", "bloomberg"}  # Zac: skip reuters n bloomberg
 MOOMOO_PORT = 11111  # local OpenD gateway, logged in to Zac's moomoo account
 
 
@@ -315,7 +318,7 @@ def fetch_moomoo(limit: int = 30, search=None) -> list[dict]:
                 continue
             for r in rows:
                 url = r.get("url")
-                if not url or url in seen or not r.get("title") or (r.get("source") or "").lower() in MOOMOO_SKIP:
+                if not url or url in seen or not r.get("title") or (r.get("source") or "").lower() in SKIP_PUBLISHERS:
                     continue
                 seen.add(url)
                 tickers = [t.split(".")[0] for t in (r.get("related_securities") or [])]
@@ -336,6 +339,49 @@ def fetch_moomoo(limit: int = 30, search=None) -> list[dict]:
     return out
 
 
+FINNHUB_URL = "https://finnhub.io/api/v1/company-news"
+
+
+def fetch_finnhub(limit: int, conn: sqlite3.Connection, get=None, sleep=time.sleep) -> list[dict]:
+    """Company news for each tracked stock (Finnhub free tier, 60 calls/min). Only items whose
+    headline names the company: the feed is mostly roundups and listicles otherwise."""
+    import entities
+    key = os.getenv("FINNHUB_API_KEY")
+    if not key:
+        raise RuntimeError("finnhub: FINNHUB_API_KEY not set")
+    get = get or (lambda params: requests.get(FINNHUB_URL, params=params, timeout=20, headers=UA))
+    stocks = [c for (c,) in conn.execute("SELECT code FROM entities WHERE kind = 'stock' AND active = 1 ORDER BY code")]
+    today = datetime.now(timezone.utc).date()
+    out, failed = [], 0
+    for i, ticker in enumerate(stocks):
+        if i:
+            sleep(1.1)
+        try:
+            resp = get({"symbol": ticker, "from": (today - timedelta(days=1)).isoformat(),
+                        "to": today.isoformat(), "token": key})
+            resp.raise_for_status()
+            items = resp.json()
+        except (requests.RequestException, ValueError):
+            failed += 1
+            continue
+        for it in items[:limit]:
+            title = (it.get("headline") or "").strip()
+            if not title or not it.get("url") or (it.get("source") or "").lower() in SKIP_PUBLISHERS:
+                continue
+            named = {t["code"] for t in entities.tag_text(conn, title) if t["via"] == "mention"}
+            if ticker not in named:
+                continue
+            out.append({
+                "uuid": f"finnhub:{it.get('id')}", "title": title, "url": it["url"],
+                "description": (it.get("summary") or "").strip(),
+                "published_at": datetime.fromtimestamp(int(it.get("datetime") or 0), timezone.utc).isoformat(),
+                "entities": [], "_source": "finnhub",
+            })
+    if stocks and failed == len(stocks):
+        raise RuntimeError(f"finnhub: all {failed} calls failed")
+    return out
+
+
 FETCHERS = {
     "fed": lambda limit, conn: fetch_official("fed", limit, conn),
     "ecb": lambda limit, conn: fetch_official("ecb", limit, conn),
@@ -343,6 +389,7 @@ FETCHERS = {
     "gdelt": lambda limit, conn: fetch_gdelt(limit),
     "sec": lambda limit, conn: fetch_sec(limit, conn),
     "moomoo": lambda limit, conn: fetch_moomoo(limit),
+    "finnhub": lambda limit, conn: fetch_finnhub(limit, conn),
 }
 
 

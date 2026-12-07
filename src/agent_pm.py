@@ -68,7 +68,7 @@ def fetch_recent(conn: sqlite3.Connection, limit: int = 50) -> list[sqlite3.Row]
         SELECT id, source, title, description, url, published_at, symbols, created_at,
                is_stale, via_fallback, also_seen_in, topics
         FROM raw_events
-        WHERE source NOT IN ('gdelt', 'ecb_fx')  -- search-only source, see sources.SEARCH_ONLY
+        WHERE source NOT IN ('gdelt', 'ecb_fx', 'finnhub')  -- search-only source, see sources.SEARCH_ONLY
         ORDER BY datetime(published_at) DESC, id DESC
         LIMIT ?
         """,

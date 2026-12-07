@@ -56,6 +56,9 @@ A bot for your server, on top of the same database:
   user every 30s.
 - `/brief`: the latest daily briefing.
 
+Finnhub company news (hourly, headlines naming a tracked stock) is stored for the bot to search but
+not alerted or put in the digest, since it runs to hundreds of items a day.
+
 Setup: create an application at discord.com/developers, add a bot, copy its token into
 `DISCORD_BOT_TOKEN`, invite it with the `bot` and `applications.commands` scopes, then
 `systemctl --user enable --now fin-bot.service`.

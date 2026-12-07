@@ -207,7 +207,7 @@ def main():
                 tags = conn.execute("SELECT symbols FROM raw_events WHERE id = ?", (raw_id,)).fetchone()[0]
                 relevance = classify_relevance(title, "", tags or "")
                 dedupe_key = pf["dedupe_key"]
-                if src in sources.SEARCH_ONLY:
+                if src in sources.SEARCH_ONLY or src in sources.QUIET:
                     enqueue(conn, int(raw_id), dedupe_key, relevance, "skipped")  # stored for search, not alerted
                     skipped_search_only += 1
                 elif res["is_stale"]:

@@ -100,3 +100,26 @@ class MoomooTest(unittest.TestCase):
             raise RuntimeError("OpenD down")
         with self.assertRaises(RuntimeError):
             sources.fetch_moomoo(search=boom)
+
+
+class FinnhubTest(unittest.TestCase):
+    def test_keeps_only_headlines_naming_the_company(self):
+        import os
+        conn = sqlite3.connect(":memory:")
+        conn.executescript((ROOT / "schema.sql").read_text())
+        import store
+        store.migrate(conn)
+        news = [{"id": 1, "headline": "Apple unveils new iPhone", "url": "https://n.example/1", "summary": "s",
+                 "datetime": 1764547200, "source": "Yahoo"},
+                {"id": 2, "headline": "Best 3 ETFs to buy for 2027", "url": "https://n.example/2", "datetime": 1764547200},
+                {"id": 3, "headline": "Apple supplier news", "url": "https://n.example/3", "datetime": 1764547200,
+                 "source": "Reuters"}]
+        class R:
+            def raise_for_status(self): pass
+            def json(self): return news
+        with mock.patch.dict(os.environ, {"FINNHUB_API_KEY": "k"}):
+            items = sources.fetch_finnhub(50, conn, get=lambda p: R() if p["symbol"] == "AAPL" else R.__new__(R),
+                                          sleep=lambda s: None)
+        aapl = [i for i in items if i["title"] == "Apple unveils new iPhone"]
+        self.assertTrue(aapl)
+        self.assertFalse(any("ETFs" in i["title"] or i["url"].endswith("/3") for i in items))

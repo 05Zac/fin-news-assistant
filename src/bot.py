@@ -164,6 +164,26 @@ def _clean(text: str | None) -> str | None:
     return _TAG_JUNK_RE.sub("", text).strip() if text else text
 
 
+_NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_CITE_RE = re.compile(r"\[(\d+)\]")
+
+
+def fix_citations(text: str, rows: list) -> str:
+    """When a bullet quotes numbers none of its cited articles contain, point it at the
+    article that does. Lines without numbers, or whose numbers appear nowhere, are left as is."""
+    docs = [f"{r['title']} {r['description'] or ''}" for r in rows]
+    out = []
+    for line in text.splitlines():
+        cited = [int(n) for n in _CITE_RE.findall(line) if 0 < int(n) <= len(docs)]
+        nums = [n for n in _NUM_RE.findall(_CITE_RE.sub("", line)) if len(n.replace(",", "")) >= 3 or "." in n]
+        if cited and nums and not any(n in docs[c - 1] for c in cited for n in nums):
+            best = max(range(len(docs)), key=lambda i: sum(n in docs[i] for n in nums))
+            if any(n in docs[best] for n in nums):
+                line = _CITE_RE.sub("", line).rstrip(" .") + f" [{best + 1}]"
+        out.append(line)
+    return "\n".join(out)
+
+
 def _public_url(url: str) -> bool:
     """Only fetch public web pages: a user-supplied link must not reach this machine or the LAN."""
     import ipaddress
@@ -228,7 +248,7 @@ def summarize_link(conn: sqlite3.Connection, url: str, chat=None, fetch=fetch_pa
 def recent_articles(conn: sqlite3.Connection, limit: int = ASK_ARTICLES) -> list[sqlite3.Row]:
     return conn.execute(
         f"""SELECT id, title, url, published_at, symbols, description, source FROM raw_events
-            WHERE source NOT IN {SEARCH_ONLY_SQL} AND source != 'forexfactory'
+            WHERE source NOT IN {SEARCH_ONLY_SQL} AND source NOT IN ('forexfactory', 'finnhub')
             ORDER BY datetime(published_at) DESC LIMIT ?""", (limit,)).fetchall()
 
 
@@ -260,6 +280,7 @@ def answer(conn: sqlite3.Connection, question: str, chat=None, fetch=fetch_page)
     if not text:
         return "The AI didn't answer in time. Here are the articles I found:\n" + "\n".join(
             _line(r, i) for i, r in enumerate(rows[:NEWS_LIMIT], 1))
+    text = fix_citations(text, rows)
     used = sorted({int(n) for n in re.findall(r"\[(\d+)\]", text) if 0 < int(n) <= len(rows)})
     sources = [_line(rows[n - 1], n) for n in used] or [_line(r, i) for i, r in enumerate(rows[:3], 1)]
     return f"{text}\n\n**Sources**\n" + "\n".join(sources)

@@ -100,3 +100,12 @@ class RelativeTest(unittest.TestCase):
         self.assertEqual(bot.relative_range("over the last month"), ("-31 days", "9999-12-31"))
         self.assertEqual(bot.relative_range("what happened yesterday"), ("-2 days", "9999-12-31"))
         self.assertIsNone(bot.relative_range("why is gold up"))
+
+
+class CitationTest(unittest.TestCase):
+    def test_wrong_citation_repointed_by_numbers(self):
+        rows = [{"title": "ECB's Lane: wise to raise rates", "description": "Lane spoke on Tuesday."},
+                {"title": "EUR/USD falls to 1.0853", "description": "worst since April 2025"}]
+        out = bot.fix_citations("- Euro at 1.0853, worst since April 2025 [1]\n- Lane backs a hike [1]", rows)
+        self.assertEqual(out.splitlines()[0], "- Euro at 1.0853, worst since April 2025 [2]")
+        self.assertEqual(out.splitlines()[1], "- Lane backs a hike [1]")
