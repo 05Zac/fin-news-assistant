@@ -70,12 +70,43 @@ def month_range(text: str, today=None) -> tuple[str, str] | None:
     return dt.date(year, month, 1).isoformat(), end.isoformat()
 
 
+def _cased(conn: sqlite3.Connection, query: str) -> str:
+    """Users type 'apple' or 'aapl'; entity aliases are case-sensitive (so 'an apple' isn't AAPL).
+    Add the capitalised words and any word that is itself a ticker code, upper-cased."""
+    known = {c for (c,) in conn.execute("SELECT code FROM entities")}
+    words = re.findall(r"[A-Za-z0-9&.+-]+", query)
+    extra = [w.upper() for w in words if w.upper() in known and w != w.upper()]
+    return " ".join([query, " ".join(w.capitalize() for w in words), *extra])
+
+
+_REL_RE = re.compile(r"\b(?:past|last|previous)\s+(\d+|a|one|two|three|few|couple(?: of)?)?\s*(day|week|month)s?\b"
+                     r"|\b(today|yesterday|this week|this month)\b", re.I)
+_NUM = {"a": 1, "one": 1, "two": 2, "three": 3, "few": 3, "couple": 2, "couple of": 2}
+
+
+def relative_range(text: str) -> tuple[str, str] | None:
+    """'past 2 weeks', 'last month', 'yesterday', 'this week' -> SQLite datetime modifiers."""
+    m = _REL_RE.search(text)
+    if not m:
+        return None
+    if m.group(3):
+        days = {"today": 1, "yesterday": 2, "this week": 7, "this month": 31}[m.group(3).lower()]
+    else:
+        n = m.group(1) or "1"
+        n = int(n) if n.isdigit() else _NUM[n.lower()]
+        days = n * {"day": 1, "week": 7, "month": 31}[m.group(2).lower()]
+    return f"-{days} days", "9999-12-31"
+
+
 def find_articles(conn: sqlite3.Connection, query: str, limit: int = NEWS_LIMIT,
                   days: int = 36500) -> list[sqlite3.Row]:
     """Articles for a ticker/topic/question, newest first: by entity tags, then by title words.
     Searches the whole database by default."""
-    codes = [t["code"] for t in entities.tag_text(conn, query)]
-    start, end = month_range(query) or (f"-{days} days", "9999-12-31")
+    tags = entities.tag_text(conn, _cased(conn, query))
+    # "apple stock": search Apple, not every article tagged 'stocks'; fall back to broader tags
+    named = [t for t in tags if t["via"] == "mention" and t["kind"] in entities.TRADABLE_KINDS]
+    codes = list(dict.fromkeys(t["code"] for t in (named or tags)))
+    start, end = month_range(query) or relative_range(query) or (f"-{days} days", "9999-12-31")
     if not start[0].isdigit():
         start = conn.execute("SELECT datetime('now', ?)", (start,)).fetchone()[0]
     rows: list[sqlite3.Row] = []
@@ -123,6 +154,14 @@ def format_news(query: str, rows: list[sqlite3.Row]) -> str:
 def latest_brief(conn: sqlite3.Connection) -> str:
     row = conn.execute("SELECT summary_text FROM summaries ORDER BY id DESC LIMIT 1").fetchone()
     return row[0] if row else "No briefing yet."
+
+
+_TAG_JUNK_RE = re.compile(r"</?(?:arg_value|arg_key|tool_call|tool_calls|function_calls?|answer|invoke|parameter)[^>]*>", re.I)
+
+
+def _clean(text: str | None) -> str | None:
+    """Drop tool-call/markup tags some free models leak into their answer."""
+    return _TAG_JUNK_RE.sub("", text).strip() if text else text
 
 
 def _public_url(url: str) -> bool:
@@ -182,6 +221,7 @@ def summarize_link(conn: sqlite3.Connection, url: str, chat=None, fetch=fetch_pa
         {"role": "system", "content": _LINK_SYSTEM + llm._ANSWER_RULE},
         {"role": "user", "content": f"Article ({url}):\n{text}"},
     ])
+    out = _clean(out)
     return f"{out}\n\n**Source**\n<{url}>" if out else "The AI didn't answer in time. Try again in a minute."
 
 
@@ -216,6 +256,7 @@ def answer(conn: sqlite3.Connection, question: str, chat=None, fetch=fetch_page)
         {"role": "system", "content": _ASK_SYSTEM.format(today=time.strftime("%Y-%m-%d")) + llm._ANSWER_RULE},
         {"role": "user", "content": f"Articles:\n{block}\n\nQuestion: {question}"},
     ])
+    text = _clean(text)
     if not text:
         return "The AI didn't answer in time. Here are the articles I found:\n" + "\n".join(
             _line(r, i) for i, r in enumerate(rows[:NEWS_LIMIT], 1))

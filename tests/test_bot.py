@@ -83,3 +83,20 @@ class AskModesTest(BotTest):
     def test_private_addresses_refused(self):
         for url in ("http://127.0.0.1:3001/", "http://192.168.0.10/", "file:///etc/passwd", "http://localhost/"):
             self.assertFalse(bot._public_url(url), url)
+
+
+class CaseTest(BotTest):
+    def test_lowercase_company_and_ticker_found(self):
+        for q in ("how was nvidia doing", "nvda news", "NVDA"):
+            self.assertTrue(any("Nvidia" in r["title"] for r in bot.find_articles(self.conn, q)), q)
+
+    def test_leaked_tags_removed(self):
+        self.assertEqual(bot._clean("- point [1]</arg_value></tool_call>"), "- point [1]")
+
+
+class RelativeTest(unittest.TestCase):
+    def test_relative_range(self):
+        self.assertEqual(bot.relative_range("past 2 weeks"), ("-14 days", "9999-12-31"))
+        self.assertEqual(bot.relative_range("over the last month"), ("-31 days", "9999-12-31"))
+        self.assertEqual(bot.relative_range("what happened yesterday"), ("-2 days", "9999-12-31"))
+        self.assertIsNone(bot.relative_range("why is gold up"))
