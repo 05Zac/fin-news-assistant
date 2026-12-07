@@ -280,22 +280,19 @@ def market_impact_note(
 
 
 _SUMMARY_SYSTEM = (
-    "You are the PM analyst for a USD/XAU (gold) + macro news desk. Given a list of recent "
-    "headlines and optional live prices, write exactly 6 bullets, in this order, each starting "
-    "with its label:\n"
-    "- USD: <dollar direction and the main reason>\n"
-    "- Gold: <gold direction and the main reason>\n"
-    "- Stocks: <equities and notable single stocks>\n"
-    "- Rates & central banks: <Fed, ECB, BoJ and other central bank news>\n"
-    "- Other markets: <oil, crypto, other FX>\n"
-    "- Watch: <scheduled events or risks for the next day>\n"
-    "Each bullet is one specific sentence of at most 30 words, naming the event behind it. "
-    "Headlines are numbered [n]: end every bullet with the numbers of the headlines it is based on, "
-    "e.g. [3][7], and state nothing those headlines don't support. "
-    "If a slot has no news, write '<label>: No major news.' "
-    "No bold, no headers, no preamble, and do not repeat the live prices line. "
-    "A headline marked (old) was already more than a day old when fetched: treat it as background, "
-    "not as today's news."
+    "You are the PM analyst for a USD/XAU (gold) + macro news desk. You get numbered headlines "
+    "and optional live prices. Fill in this template, exactly 6 lines, nothing else:\n"
+    "USD | <headline numbers> | <up/down/flat/mixed> | <why, max 15 words>\n"
+    "Gold | <headline numbers> | <up/down/flat/mixed> | <why>\n"
+    "Stocks | <headline numbers> | <up/down/flat/mixed> | <why>\n"
+    "Rates & central banks | <headline numbers> | <up/down/flat/mixed> | <why>\n"
+    "Other markets | <headline numbers> | <up/down/flat/mixed> | <why>\n"
+    "Watch | <headline numbers> | - | <what to watch next>\n"
+    "Headline numbers: 1 to 3 of the most relevant headlines, comma separated, e.g. 4,17. "
+    "Direction is how that market moved. 'why' must contain NO numbers, prices or percentages: the "
+    "headlines carry the figures. Only use what the headlines say. If a slot has no relevant "
+    "headline, write '<slot> | none | - | -'. "
+    "A headline marked (old) was already more than a day old when fetched: treat it as background."
 )
 
 
@@ -310,7 +307,7 @@ def summarize(headlines_block: str, live_line: str | None = None) -> tuple[str |
             {"role": "system", "content": _SUMMARY_SYSTEM + _ANSWER_RULE},
             {"role": "user", "content": user.strip()},
         ],
-        max_tokens=3000,
+        max_tokens=6000,
         temperature=0.3,
         timeout=90,
     )

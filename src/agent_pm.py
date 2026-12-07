@@ -202,99 +202,41 @@ def _build_price_section(rows: list[sqlite3.Row]) -> str | None:
 DISCORD_LIMIT = 2000
 MAX_POINTS = 6
 TOP_HEADLINES = 8
-_BULLET_RE = re.compile(r"^\s*(?:[-*\u2022\u2013]|\d+[.)])\s+(.*\S)")
-_MD_RE = re.compile(r"\*\*|__|^#+\s*")
-
-
 SUMMARY_SLOTS = ("USD", "Gold", "Stocks", "Rates & central banks", "Other markets", "Watch")  # keep in step with llm._SUMMARY_SYSTEM
+CITED_ROWS = 80   # headlines the AI picks from
+MAX_PICKS = 3     # headlines per slot
+_ARROW = {"up": "\u25b2", "down": "\u25bc", "flat": "\u25ac", "mixed": "\u25c6"}
+_SLOT_LINE = re.compile(r"^\W*(" + "|".join(re.escape(x) for x in SUMMARY_SLOTS) + r")\W*\|(.*)$", re.I | re.M)
 
 
-def clean_points(text: str | None) -> list[str]:
-    """The AI's bullets, whatever style the model used, as plain '- ' lines (max MAX_POINTS)."""
-    points = []
-    # some models put every slot on one line: break it at each "Label:" first
-    slot_re = r"(?:\s+|(?<=[.;]))(?=(?:\*\*)?(?:" + "|".join(re.escape(x) for x in SUMMARY_SLOTS) + r"):)"
-    lines = [part for line in (text or "").splitlines() for part in re.split(slot_re, line)]
-    for line in lines:
-        m = _BULLET_RE.match(line)
-        if m:
-            point = _MD_RE.sub("", m.group(1)).strip()
-        else:  # "USD: ..." or "**USD:** ..." with no bullet mark
-            point = _MD_RE.sub("", line).strip()
-            if point.partition(":")[0].strip() not in SUMMARY_SLOTS:
-                continue
-        if point and not point.lower().startswith("live:"):
-            points.append(point)
-    # same slots in the same order every day; a slot the model skipped shows as no news
-    by_slot = {}
-    for point in points:
-        label, _, rest = point.partition(":")
-        if label.strip() in SUMMARY_SLOTS and rest.strip() and label.strip() not in by_slot:
-            by_slot[label.strip()] = rest.strip()
-    if len(by_slot) < 3:  # model ignored the slots: keep what it wrote rather than lose it
-        return points[:MAX_POINTS]
-    return [f"**{slot}:** {by_slot.get(slot, 'No major news.')}" for slot in SUMMARY_SLOTS]
-
-
-CITED_ROWS = 30
-MAX_CITES = 3  # links per key point; more is noise in Discord
-_CITE_RE = re.compile(r"\[(\d+)\]")
-
-
-_NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
-
-
-def _numbers(text: str) -> list[float]:
-    out = []
-    for n in _NUM_RE.findall(text or ""):
-        try:
-            out.append(float(n.replace(",", "")))
-        except ValueError:
-            pass
-    return out
-
-
-def _supported(claim: str, sources_text: str) -> bool:
-    """Every figure in the claim (3+ digits or a decimal) appears in the sources, allowing for
-    rounding (within 0.5%): '$3,796' is backed by '3,795.90', '102.5' with no source is not."""
-    have = _numbers(sources_text)
-    for n in _NUM_RE.findall(claim):
-        if len(n.replace(",", "").split(".")[0]) < 3 and "." not in n:
-            continue  # small counts like '5 markets' or '2 weeks'
-        v = float(n.replace(",", ""))
-        if not any(abs(v - h) <= max(abs(h) * 0.005, 0.005) for h in have):
-            return False
-    return True
-
-
-def ground_points(points: list[str], rows: list, live_line: str | None = "") -> list[str]:
-    """Each key point links the headlines it cites. A point is dropped (shown as 'No sourced news.')
-    when it cites nothing real, or quotes a figure that neither its headlines nor the live prices
-    contain. Calendar entries only count as sources for 'Watch': elsewhere they're events, not news."""
-    from bot import fix_citations  # same citation check the /ask answers use
+def parse_slots(text: str | None, rows: list) -> list[str]:
+    """The AI fills 'Slot | headline numbers | direction | why' per slot; the code writes the line.
+    Facts and figures shown come from the cited headlines' own titles, never from the AI's words:
+    a 'why' containing digits is dropped. Calendar rows only count for Watch. Returns [] when the
+    AI ignored the template, so the caller can retry."""
     rows = rows[:CITED_ROWS]
-    text_of = lambda r: f"{r['title'] or ''} {(r['description'] if 'description' in r.keys() else '') or ''}"  # noqa: E731
-    out = []
-    for point in points:
-        label, sep, rest = point.partition(":** ")
-        body = rest if sep else point
-        if "no major news" in body.lower():
-            out.append(point)
+    by_slot: dict[str, str] = {}
+    for m in _SLOT_LINE.finditer(text or ""):
+        slot = next(x for x in SUMMARY_SLOTS if x.lower() == m.group(1).lower())
+        if slot in by_slot:
             continue
-        slot = label.strip("* ")
-        body = fix_citations(body, rows)
-        cites = [int(n) for n in dict.fromkeys(_CITE_RE.findall(body)) if 0 < int(n) <= len(rows)]
-        if slot != "Watch":
-            cites = [n for n in cites if rows[n - 1]["source"] != "forexfactory"]
-        claim = _CITE_RE.sub("", body).rstrip(" .")
-        backing = " ".join(text_of(rows[n - 1]) for n in cites) + " " + (live_line or "")
-        if not cites or not _supported(claim, backing):
-            out.append(f"{label}:** No sourced news." if sep else None)
+        fields = [f.strip(" *_`") for f in m.group(2).split("|")]
+        ids = [int(n) for n in re.findall(r"\d+", fields[0] if fields else "")]
+        picks = [rows[n - 1] for n in dict.fromkeys(ids) if 0 < n <= len(rows)
+                 and (slot == "Watch" or rows[n - 1]["source"] != "forexfactory")][:MAX_PICKS]
+        if not picks:
             continue
-        links = " ".join(f"[#{n}](<{rows[n - 1]['url']}>)" if rows[n - 1]["url"] else f"#{n}"
-                         for n in cites[:MAX_CITES])
-        out.append(f"{label}{sep}{claim}. {links}")
-    return [p for p in out if p]
+        direction = (fields[1].lower() if len(fields) > 1 else "")
+        why = re.sub(r"<[^>]*>", "", fields[2]).strip(" -") if len(fields) > 2 else ""  # leaked tool tags
+        why = "" if re.search(r"\d", why) else why.rstrip(". ")[:160]  # no figures from the model
+        head = " ".join(x for x in (_ARROW.get(direction, "") if slot != "Watch" else "", why) if x)
+        links = " \u00b7 ".join(
+            f"[{(r['title'] or '').strip().replace('[', '(').replace(']', ')')}](<{r['url']}>)" if r["url"]
+            else (r["title"] or "").strip() for r in picks)
+        by_slot[slot] = f"**{slot}:** {head}\n  - {links}" if head else f"**{slot}:** {links}"
+    if len(by_slot) < 3:
+        return []
+    return [by_slot.get(slot, f"**{slot}:** No major news.") for slot in SUMMARY_SLOTS]
 
 
 def build_summary(rows: list[sqlite3.Row], points: list[str], live_line: str | None,
@@ -407,12 +349,13 @@ def main():
         except Exception as e:
             print(f"[agent_pm] price snapshot skipped (non-blocking): {e}", file=sys.stderr)
         if _llm is not None and _llm.available():
-            headlines_block = "\n".join(  # numbered so key points can cite them, see ground_points
+            headlines_block = "\n".join(  # numbered so the AI can pick them, see parse_slots
                 f"[{i}] {(r['title'] or '').strip()}" + (f" [affects: {r['symbols']}]" if r["symbols"] else "") + (f" [topics: {r['topics']}]" if r["topics"] else "") + _meta_tag(r)
+                + (f" — {(r['description'] or '').strip()[:160]}" if r["description"] else "")
                 for i, r in enumerate(rows[:CITED_ROWS], 1)
             )
             text, meta = _llm.summarize(headlines_block, live_line=live_line)
-            if text and not clean_points(text):  # free models sometimes ignore the layout: one more try
+            if text and not parse_slots(text, rows):  # free models sometimes ignore the template: one more try
                 text, meta = _llm.summarize(headlines_block, live_line=live_line)
             if text:
                 llm_text = text
@@ -426,7 +369,7 @@ def main():
                 print(f"[agent_pm] free-ai summary unavailable ({meta.get('error')}) — using deterministic stub")
         else:
             print("[agent_pm] FREE_API_KEY not set — using deterministic stub")
-        points = ground_points(clean_points(llm_text), rows, live_line)
+        points = parse_slots(llm_text, rows)
         if llm_text and not points:
             print("[agent_pm] free-ai summary had no bullet points — posting headlines only")
             model_name = f"stub-{tier}"

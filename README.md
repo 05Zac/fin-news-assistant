@@ -2,8 +2,9 @@
 
 Personal macro news desk. Pulls financial news every 30 seconds, tags each article with the
 tickers it affects, and posts it to Discord with a short AI note on the likely market impact.
-Once a day it posts an AI briefing of the last day's headlines; each key point links the headlines
-it is based on, and a point that cites nothing is dropped.
+Once a day it posts an AI briefing: for each of six fixed slots (USD, gold, stocks, rates, other
+markets, watch) the AI picks up to 3 headlines, a direction and a short reason with no figures;
+the code writes the line and links the headlines, so every number shown comes from a real headline.
 
 All AI runs on free models through a local FreeLLMAPI router
 (OpenAI-compatible). Every AI call is time-boxed; if it fails, the alert still posts without the note.
