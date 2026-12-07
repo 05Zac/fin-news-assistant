@@ -212,7 +212,10 @@ SUMMARY_SLOTS = ("USD", "Gold", "Stocks", "Rates & central banks", "Other market
 def clean_points(text: str | None) -> list[str]:
     """The AI's bullets, whatever style the model used, as plain '- ' lines (max MAX_POINTS)."""
     points = []
-    for line in (text or "").splitlines():
+    # some models put every slot on one line: break it at each "Label:" first
+    slot_re = r"(?:\s+|(?<=[.;]))(?=(?:\*\*)?(?:" + "|".join(re.escape(x) for x in SUMMARY_SLOTS) + r"):)"
+    lines = [part for line in (text or "").splitlines() for part in re.split(slot_re, line)]
+    for line in lines:
         m = _BULLET_RE.match(line)
         if m:
             point = _MD_RE.sub("", m.group(1)).strip()
@@ -238,10 +241,39 @@ MAX_CITES = 3  # links per key point; more is noise in Discord
 _CITE_RE = re.compile(r"\[(\d+)\]")
 
 
-def ground_points(points: list[str], rows: list) -> list[str]:
-    """Each key point links the headlines it cites; a point citing nothing real is dropped
-    (shown as 'No sourced news.') so the briefing only states what the headlines support."""
-    from bot import fix_citations  # same number check the /ask answers use
+_NUM_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _numbers(text: str) -> list[float]:
+    out = []
+    for n in _NUM_RE.findall(text or ""):
+        try:
+            out.append(float(n.replace(",", "")))
+        except ValueError:
+            pass
+    return out
+
+
+def _supported(claim: str, sources_text: str) -> bool:
+    """Every figure in the claim (3+ digits or a decimal) appears in the sources, allowing for
+    rounding (within 0.5%): '$3,796' is backed by '3,795.90', '102.5' with no source is not."""
+    have = _numbers(sources_text)
+    for n in _NUM_RE.findall(claim):
+        if len(n.replace(",", "").split(".")[0]) < 3 and "." not in n:
+            continue  # small counts like '5 markets' or '2 weeks'
+        v = float(n.replace(",", ""))
+        if not any(abs(v - h) <= max(abs(h) * 0.005, 0.005) for h in have):
+            return False
+    return True
+
+
+def ground_points(points: list[str], rows: list, live_line: str | None = "") -> list[str]:
+    """Each key point links the headlines it cites. A point is dropped (shown as 'No sourced news.')
+    when it cites nothing real, or quotes a figure that neither its headlines nor the live prices
+    contain. Calendar entries only count as sources for 'Watch': elsewhere they're events, not news."""
+    from bot import fix_citations  # same citation check the /ask answers use
+    rows = rows[:CITED_ROWS]
+    text_of = lambda r: f"{r['title'] or ''} {(r['description'] if 'description' in r.keys() else '') or ''}"  # noqa: E731
     out = []
     for point in points:
         label, sep, rest = point.partition(":** ")
@@ -249,14 +281,19 @@ def ground_points(points: list[str], rows: list) -> list[str]:
         if "no major news" in body.lower():
             out.append(point)
             continue
-        body = fix_citations(body, rows[:CITED_ROWS])
-        cites = [int(n) for n in dict.fromkeys(_CITE_RE.findall(body)) if 0 < int(n) <= min(len(rows), CITED_ROWS)]
-        if not cites:
+        slot = label.strip("* ")
+        body = fix_citations(body, rows)
+        cites = [int(n) for n in dict.fromkeys(_CITE_RE.findall(body)) if 0 < int(n) <= len(rows)]
+        if slot != "Watch":
+            cites = [n for n in cites if rows[n - 1]["source"] != "forexfactory"]
+        claim = _CITE_RE.sub("", body).rstrip(" .")
+        backing = " ".join(text_of(rows[n - 1]) for n in cites) + " " + (live_line or "")
+        if not cites or not _supported(claim, backing):
             out.append(f"{label}:** No sourced news." if sep else None)
             continue
         links = " ".join(f"[#{n}](<{rows[n - 1]['url']}>)" if rows[n - 1]["url"] else f"#{n}"
                          for n in cites[:MAX_CITES])
-        out.append(f"{label}{sep}{_CITE_RE.sub('', body).rstrip(' .')}. {links}")
+        out.append(f"{label}{sep}{claim}. {links}")
     return [p for p in out if p]
 
 
@@ -389,7 +426,7 @@ def main():
                 print(f"[agent_pm] free-ai summary unavailable ({meta.get('error')}) — using deterministic stub")
         else:
             print("[agent_pm] FREE_API_KEY not set — using deterministic stub")
-        points = ground_points(clean_points(llm_text), rows)
+        points = ground_points(clean_points(llm_text), rows, live_line)
         if llm_text and not points:
             print("[agent_pm] free-ai summary had no bullet points — posting headlines only")
             model_name = f"stub-{tier}"

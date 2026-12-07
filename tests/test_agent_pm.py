@@ -78,3 +78,33 @@ class LooseLayoutTest(unittest.TestCase):
         text = "USD: firmer [1]\n**Gold:** up [2]\nStocks: down [3]\nsome chatter"
         self.assertEqual(agent_pm.clean_points(text)[:3],
                          ["**USD:** firmer [1]", "**Gold:** up [2]", "**Stocks:** down [3]"])
+
+
+class GroundingRulesTest(unittest.TestCase):
+    def test_unbacked_figures_and_calendar_cites(self):
+        rows = [row(1, title="Gold climbs to 3,795.90 on Iran strikes"),
+                row(2, title="Calendar: Trade Balance (USD)", source="forexfactory"),
+                row(3, title="Dollar steady after payrolls")]
+        pts = agent_pm.ground_points([
+            "**Gold:** Gold at $3,796 on Iran strikes [1]",      # rounding of a sourced figure: kept
+            "**USD:** Dollar index near 102.5 after payrolls [3]",  # 102.5 is in no source: dropped
+            "**Stocks:** Trade data lifts stocks [2]",               # calendar cited outside Watch: dropped
+            "**Watch:** US trade balance due [2]",                   # calendar is fine for Watch
+            "**Other markets:** BTC at 47,162 [3]",                  # backed by the live line
+        ], rows, "Live: BTC $47,162.11 (+6.7%)")
+        self.assertTrue(pts[0].startswith("**Gold:** Gold at $3,796 on Iran strikes."))
+        self.assertEqual(pts[1], "**USD:** No sourced news.")
+        self.assertEqual(pts[2], "**Stocks:** No sourced news.")
+        self.assertTrue(pts[3].startswith("**Watch:** US trade balance due."))
+        self.assertTrue(pts[4].startswith("**Other markets:** BTC at 47,162."))
+
+
+class OneLineTest(unittest.TestCase):
+    def test_all_slots_on_one_line(self):
+        text = ("- USD: weaker [1]. Gold: up [2]. Stocks: down [3]. Rates & central banks: BoE hike [4]. "
+                "Other markets: oil up [5]. Watch: CPI [6].USD: weaker again")
+        pts = agent_pm.clean_points(text)
+        self.assertEqual(len(pts), 6)
+        self.assertEqual(pts[0], "**USD:** weaker [1].")
+        self.assertEqual(pts[3], "**Rates & central banks:** BoE hike [4].")
+        self.assertEqual(pts[5], "**Watch:** CPI [6].")
